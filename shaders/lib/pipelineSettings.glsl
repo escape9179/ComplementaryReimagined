@@ -5,9 +5,10 @@ const int colortex2Format = RGB16F;         //taa
 const int colortex3Format = RGBA8;          //(cloud/water map on deferred/gbuffer) | translucentMult & bloom & final color
 const int colortex4Format = RGBA8_SNORM;    //normalM & reflection strength
 const int colortex5Format = RGBA8;          //scene image for water reflections & volumetric cloud linear depth & volumetric light factor
-const int colortex6Format = RGB8;           //smoothnessD & materialMask & skyLightFactor
+const int colortex6Format = RGBA8;          //smoothnessD & materialMask & skyLightFactor & emission
 const int colortex7Format = RGBA16F;        //(cloud/water map on gbuffer) | reflection temporal image (rgb) & previous depth
 const int colortex8Format = RGBA16F;        //SSR results for WSR, topmost translucent opacity
+const int colortex9Format = RGBA16F;        //PTGI Temporal Accumulation & Variance Buffer
 */
 
 const bool colortex0Clear = true;
@@ -19,6 +20,7 @@ const bool colortex5Clear = false;
 const bool colortex6Clear = true;
 const bool colortex7Clear = false;
 const bool colortex8Clear = true;
+const bool colortex9Clear = false;
 //
 
 const int noiseTextureResolution = 128;

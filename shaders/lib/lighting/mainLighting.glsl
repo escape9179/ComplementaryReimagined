@@ -329,15 +329,6 @@ void DoLighting(inout vec4 color, inout vec3 shadowMult, vec3 playerPos, vec3 vi
     float daylightFactor = lightmapYM * invRainFactor * sunVisibility;
     emission *= 1.0 - 0.25 * daylightFactor; // Less emission under direct skylight
 
-    #ifdef GBUFFERS_TEXTURED
-        lightmapXM *= 1.5 - 0.5 * daylightFactor; // Brighter lit particles
-    #endif
-
-    #if BLOCKLIGHT_FLICKERING > 0
-        vec2 flickerNoise = texture2DLod(noisetex, vec2(frameTimeCounter * 0.06), 0.0).rb;
-        lightmapXM *= mix(1.0, min1(max(flickerNoise.r, flickerNoise.g) * 1.7), pow2(BLOCKLIGHT_FLICKERING * 0.1));
-    #endif
-
     vec3 blockLighting = lightmapXM * blocklightCol;
 
     #if COLORED_LIGHTING_INTERNAL > 0

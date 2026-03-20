@@ -199,6 +199,11 @@ void main() {
         }
     }
 
+    // Guarantee temporal SVGF depth history for non-reflective matte materials
+    if (z1 < 1.0 && reflectOutput.a == 0.0) {
+        reflectOutput.a = GetLinearDepth(z1);
+    }
+
     /* DRAWBUFFERS:7 */
     gl_FragData[0] = reflectOutput;
 

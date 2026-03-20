@@ -115,6 +115,90 @@ void main() {
         dither = fract(dither + goldenRatio * mod(float(frameCounter), 3600.0));
     #endif
 
+    // --- SVGF Spatial A-Trous Filter ---
+    if (z0 < 1.0) {
+        vec3 centerPtgi = texelFetch(colortex9, texelCoord, 0).rgb;
+        float centerZ = GetLinearDepth(z0);
+        vec3 centerNormal = texelFetch(colortex4, texelCoord, 0).xyz;
+        
+        vec3 filteredPtgi = centerPtgi;
+        float totalWeight = 1.0;
+        
+        int stride = 2;
+        for (int x = -5; x <= 5; x++) {
+            for (int y = -5; y <= 5; y++) {
+                if (x == 0 && y == 0) continue;
+                
+                ivec2 offsetCoord = texelCoord + ivec2(x, y) * stride;
+                vec3 samplePtgi = texelFetch(colortex9, offsetCoord, 0).rgb;
+                float sampleZ = GetLinearDepth(texelFetch(depthtex0, offsetCoord, 0).r);
+                vec3 sampleNormal = texelFetch(colortex4, offsetCoord, 0).xyz;
+                
+                float depthDiff = abs(centerZ - sampleZ) * far;
+                float depthWeight = exp(-max(depthDiff - 1.0, 0.0));
+                
+                float normalWeight = smoothstep(0.8, 0.9, dot(centerNormal, sampleNormal));
+                
+                // Spatial weight to smoothly feather the kernel edges
+                float spatialWeight = exp(-float(x*x + y*y) * 0.05);
+                
+                float w = depthWeight * normalWeight * spatialWeight;
+                filteredPtgi += samplePtgi * w;
+                totalWeight += w;
+            }
+        }
+        filteredPtgi /= max(totalWeight, 0.0001);
+        
+        vec4 texture6 = texelFetch(colortex6, texelCoord, 0);
+        float skyLightFactor = texture6.b;
+        float emissionFactor = texture6.a;
+        
+        // Calculate base PTGI strength exactly as originally authored
+        vec3 ptgiBoost = pow(filteredPtgi, vec3(0.4)) * 2.5;
+        
+        // The core geometric shadow solver: 
+        // Vanilla Blocklight causes geometric leaks through solid objects. To cull them without destroying the smooth gradient,
+        // we isolate pixels that are artificially bright but lack PTGI validity, and cleanly flatten them back to the 0.05 Moonlight baseline.
+        float lum = GetLuminance(color.rgb);
+        float shadowMask = clamp(0.06 / (lum + 0.001), 0.0, 1.0);
+        
+        // Strict cull: Enclosed rooms must collapse to absolute 0.0 Pitch Black at night to satisfy path-traced logic.
+        // We only preserve the ambient masking survival ceiling if the path is fully exposed to the open sky.
+        shadowMask *= smoothstep(0.95, 1.0, skyLightFactor);
+        
+        #if HELD_LIGHTING_MODE >= 1
+            // OptiFine exposes held block light. Handheld torches bypass PTGI completely, so we protect their localized area.
+            int heldLightExt = max(heldBlockLightValue, heldBlockLightValue2);
+            if (heldLightExt > 0) {
+                vec3 viewPos = ScreenToView(vec3(texCoord, z0));
+                vec3 playerPos = ViewToPlayer(viewPos);
+                
+                float heldDist = length(playerPos);
+                float heldMask = max(1.0 - (heldDist / (float(heldLightExt) * 1.3)), 0.0);
+                shadowMask = max(shadowMask, heldMask); // Override geometric shadow mask to permit held torch light 
+            }
+        #endif
+        
+        vec3 ptgiTinter = max(ptgiBoost, vec3(0.0));
+        
+        // During the day, strengthen PTGI slightly to survive intense vanilla sunlight
+        vec3 daytimePTGI = max(vec3(1.0) + filteredPtgi * 1.5, ptgiTinter * 0.7);
+        
+        // At night, apply the Shadow Mask. If PTGI validates the light, `ptgiBoost` overrides the mask and returns beautiful bloom.
+        vec3 nighttimePTGI = max(vec3(shadowMask), ptgiBoost);
+        
+        // Dynamically transition between daylight preservation and nighttime shadow culling
+        vec3 outdoorPTGI = mix(nighttimePTGI, daytimePTGI, sunVisibility);
+        
+        // Mix between true PTGI shadows (in caves) and outdoor exposure
+        vec3 finalMultiplier = mix(ptgiTinter, outdoorPTGI, skyLightFactor);
+        
+        // Bypass geometric shadows on objects that emit their own light
+        finalMultiplier = mix(finalMultiplier, vec3(1.0), emissionFactor);
+        
+        color.rgb *= finalMultiplier;
+    }
+
     /* TM5723: The "1.0 - translucentMult" trick is done because of the default color attachment
     value being vec3(0.0). This makes it vec3(1.0) to avoid issues especially on improved glass */
     vec3 translucentMult = 1.0 - texelFetch(colortex3, texelCoord, 0).rgb; //TM5723

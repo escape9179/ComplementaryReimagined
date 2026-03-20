@@ -108,6 +108,8 @@ float GetLinearDepth(float depth) {
 #include "/lib/atmospherics/fog/mainFog.glsl"
 #include "/lib/colors/skyColors.glsl"
 #include "/lib/colors/lightAndAmbientColors.glsl"
+#include "/lib/misc/reprojection.glsl"
+#include "/lib/lighting/ptgiLighting.glsl"
 
 #if AURORA_STYLE > 0
     #include "/lib/atmospherics/auroraBorealis.glsl"
@@ -175,6 +177,8 @@ void main() {
 
     vec3 normalM = vec3(0);
     float fresnelM = 0.0;
+    
+    vec3 ptgiFinalOutput = vec3(0.0);
 
     if (z0 < 1.0) {
         #ifdef DISTANT_LIGHT_BOKEH
@@ -200,6 +204,7 @@ void main() {
         #endif
 
         vec3 texture6 = texelFetch(colortex6, texelCoord, 0).rgb;
+        float emissionFactor = texelFetch(colortex6, texelCoord, 0).a;
         bool entityOrParticle = z0 < 0.56;
         int materialMaskInt = int(texture6.g * 255.1);
         float intenseFresnel = 0.0;
@@ -220,6 +225,55 @@ void main() {
         #endif
 
         color.rgb *= ssao;
+
+        if (z0 < 1.0) {
+            // Reconstruct absolute macro surface normal from depth cross derivatives
+            vec3 viewNormal = normalize(cross(dFdx(viewPos.xyz), dFdy(viewPos.xyz)));
+            vec3 normal_for_ptgi = mat3(gbufferModelViewInverse) * viewNormal;
+            
+            // Soften rigid 90-degree Lambertian cutoffs for blocky geometry to allow flush light bleeding
+            normal_for_ptgi = normalize(normal_for_ptgi + vec3(0.0, 0.4, 0.0) * (1.0 - abs(normal_for_ptgi.y)));
+            
+            float globalDither = dither + mod(float(frameCounter), 1000.0) * 0.618;
+            
+            vec3 rawPtgiLight = vec3(0.0);
+            for (int s = 0; s < PTGI_SAMPLES; s++) {
+                float sampleDither = fract(globalDither + float(s) * 0.618);
+                rawPtgiLight += CalculatePTGI(playerPos, normalize(normal_for_ptgi), sampleDither);
+            }
+            rawPtgiLight /= float(PTGI_SAMPLES);
+            
+            // --- SVGF Temporal Accumulation ---
+            vec2 prvCoord = SHalfReprojection(playerPos, cameraPosition - previousCameraPosition);
+            
+            // Check History Validity
+            float historyValidity = 1.0;
+            if (prvCoord.x < 0.005 || prvCoord.x > 0.995 || prvCoord.y < 0.005 || prvCoord.y > 0.995) {
+                historyValidity = 0.0;
+            } else {
+                float currentLinearZ = GetLinearDepth(z0);
+                float previousLinearZ = texture2D(colortex7, prvCoord).a;
+                
+                // Discard history if the reprojected pixel belongs to a different surface (occlusion check).
+                // Distance tolerance scales with depth to account for severe pixel stretching on distant floors.
+                float depthTolerance = 1.5 + currentLinearZ * 15.0;
+                if (abs(currentLinearZ - previousLinearZ) * far > depthTolerance) {
+                    historyValidity = 0.0;
+                }
+            }
+            
+            vec3 historyPtgi = texture2D(colortex9, prvCoord).rgb;
+            float accumulationSpeed = 0.05; // 5% new light, 95% history
+            
+            // If history is invalid (offscreen or occluded), instantly accept 100% of new light
+            float blendFactor = mix(1.0, accumulationSpeed, historyValidity);
+            
+            ptgiFinalOutput = mix(historyPtgi, rawPtgiLight, blendFactor);
+            
+            // The vanilla lighting multiplier composition logic has been structurally migrated 
+            // to composite1.glsl to prevent un-spatially-blurred temporal noise from 
+            // permanently contaminating the core albedo color buffer!
+        }
 
         #ifdef PBR_REFLECTIONS
             vec3 texture4 = texelFetch(colortex4, texelCoord, 0).rgb;
@@ -332,14 +386,16 @@ void main() {
         }
     #endif
 
-    /*DRAWBUFFERS:05*/
+    /*DRAWBUFFERS:059*/
     gl_FragData[0] = vec4(color.rgb, 1.0);
     gl_FragData[1] = vec4(waterRefColor, cloudLinearDepth);
-
+    gl_FragData[2] = vec4(ptgiFinalOutput, 1.0);
+    
     // same check as #ifdef PBR_REFLECTIONS but for Optifine to understand:
     #if BLOCK_REFLECT_QUALITY >= 2 && RP_MODE >= 1
-        /*DRAWBUFFERS:054*/
+        /*DRAWBUFFERS:0549*/
         gl_FragData[2] = vec4(mat3(gbufferModelViewInverse) * normalM, sqrt(fresnelM * color.a));
+        gl_FragData[3] = vec4(ptgiFinalOutput, 1.0); 
     #endif
 }
 

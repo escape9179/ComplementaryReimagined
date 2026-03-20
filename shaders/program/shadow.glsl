@@ -9,6 +9,7 @@
 #ifdef FRAGMENT_SHADER
 
 flat in int mat;
+flat in int isComplexGeometryNode;
 
 in vec2 texCoord;
 
@@ -23,6 +24,10 @@ flat in vec4 glColor;
 #endif
 
 //Pipeline Constants//
+#extension GL_ARB_shader_image_load_store : enable
+
+//Includes//
+#include "/lib/voxelization/ptgiVoxelization.glsl"
 
 //Common Variables//
 float SdotU = dot(sunVec, upVec);
@@ -187,6 +192,13 @@ void main() {
         }
     #endif
 
+    bool isEligibleEntity = renderStage == MC_RENDER_STAGE_ENTITIES || renderStage == MC_RENDER_STAGE_BLOCK_ENTITIES;
+    bool isComplexGeometry = isComplexGeometryNode == 1;
+    
+    if ((isEligibleEntity || isComplexGeometry) && color1.a > 0.1) {
+        UpdatePTGIVoxelMapFragment(mat, position.xyz, color1, isEligibleEntity);
+    }
+
     /* DRAWBUFFERS:0 */
     gl_FragData[0] = color1; // Shadow Color
 
@@ -206,6 +218,7 @@ void main() {
 #ifdef VERTEX_SHADER
 
 flat out int mat;
+flat out int isComplexGeometryNode;
 
 out vec2 texCoord;
 
@@ -220,17 +233,14 @@ flat out vec4 glColor;
 #endif
 
 //Pipeline Constants//
-#if COLORED_LIGHTING_INTERNAL > 0
-    #extension GL_ARB_shader_image_load_store : enable
-#endif
+#extension GL_ARB_shader_image_load_store : enable
+
 
 //Attributes//
 attribute vec4 mc_Entity;
 attribute vec4 mc_midTexCoord;
 
-#if COLORED_LIGHTING_INTERNAL > 0
-    attribute vec3 at_midBlock;
-#endif
+attribute vec3 at_midBlock;
 
 //Common Variables//
 vec2 lmCoord;
@@ -268,6 +278,8 @@ vec2 lmCoord;
     #endif
 #endif
 
+#include "/lib/voxelization/ptgiVoxelization.glsl"
+
 //Program//
 void main() {
     texCoord = gl_MultiTexCoord0.xy;
@@ -276,6 +288,11 @@ void main() {
     sunVec = GetSunVector();
     upVec = normalize(gbufferModelView[1].xyz);
     mat = int(mc_Entity.x + 0.5);
+
+    if (mat == 0) {
+        if (glColor.a < 0.99) mat = 31000;
+        else mat = 10000;
+    }
 
     position = shadowModelViewInverse * shadowProjectionInverse * ftransform();
 
@@ -323,6 +340,51 @@ void main() {
             UpdatePlayerVertexList(position.xyz);
         #endif
     #endif
+
+    bool isFullBlock = abs(at_midBlock.x) > 31.5 && abs(at_midBlock.y) > 31.5 && abs(at_midBlock.z) > 31.5;
+    bool emitsLight = GetPTGIEmittance(mat) > 0;
+    
+    if (!emitsLight && (!isFullBlock || isComplexBlock(mat))) {
+        isComplexGeometryNode = 1;
+    } else {
+        isComplexGeometryNode = 0;
+    }
+
+    if (gl_VertexID % 4 == 0) {
+        bool isEligibleTerrain = any(equal(ivec4(renderStage), ivec4(
+            MC_RENDER_STAGE_TERRAIN_SOLID,
+            MC_RENDER_STAGE_TERRAIN_TRANSLUCENT,
+            MC_RENDER_STAGE_TERRAIN_CUTOUT,
+            MC_RENDER_STAGE_TERRAIN_CUTOUT_MIPPED)));
+            
+        if (isEligibleTerrain) {
+            vec3 normal_ptgi = mat3(shadowModelViewInverse) * gl_NormalMatrix * gl_Normal;
+            vec4 blockColor = glColor; // Base vanilla color is reliable for biome-tinted blocks, dirt, etc.
+            
+            // Hardcoded Colors for PTGI since shadow pass vertex shaders cannot read textures in OptiFine/Iris
+            if (mat >= 11000 && mat <= 11015) {
+                int colorIndex = mat - 11000;
+                if (colorIndex == 0) blockColor = vec4(0.95, 0.95, 0.95, 1.0); // white
+                else if (colorIndex == 1) blockColor = vec4(0.9, 0.4, 0.0, 1.0); // orange
+                else if (colorIndex == 2) blockColor = vec4(0.7, 0.2, 0.7, 1.0); // magenta
+                else if (colorIndex == 3) blockColor = vec4(0.2, 0.6, 0.9, 1.0); // light blue
+                else if (colorIndex == 4) blockColor = vec4(0.9, 0.9, 0.1, 1.0); // yellow
+                else if (colorIndex == 5) blockColor = vec4(0.4, 0.8, 0.1, 1.0); // lime
+                else if (colorIndex == 6) blockColor = vec4(0.9, 0.4, 0.6, 1.0); // pink
+                else if (colorIndex == 7) blockColor = vec4(0.3, 0.3, 0.3, 1.0); // gray
+                else if (colorIndex == 8) blockColor = vec4(0.6, 0.6, 0.6, 1.0); // light gray
+                else if (colorIndex == 9) blockColor = vec4(0.1, 0.5, 0.6, 1.0); // cyan
+                else if (colorIndex == 10) blockColor = vec4(0.4, 0.1, 0.6, 1.0); // purple
+                else if (colorIndex == 11) blockColor = vec4(0.1, 0.1, 0.7, 1.0); // blue
+                else if (colorIndex == 12) blockColor = vec4(0.4, 0.2, 0.1, 1.0); // brown
+                else if (colorIndex == 13) blockColor = vec4(0.3, 0.5, 0.1, 1.0); // green
+                else if (colorIndex == 14) blockColor = vec4(0.8, 0.1, 0.1, 1.0); // red
+                else if (colorIndex == 15) blockColor = vec4(0.1, 0.1, 0.1, 1.0); // black
+            }
+            
+            UpdatePTGIVoxelMap(mat, normal_ptgi, position.xyz, blockColor, isFullBlock);
+        }
+    }
 
     gl_Position = shadowProjection * shadowModelView * position;
 
